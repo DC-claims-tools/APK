@@ -23,11 +23,11 @@ jobs:
           SDK="$ANDROID_HOME"
           BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
           PLATFORM="$(find "$SDK/platforms" -name android.jar | sort -V | tail -1)"
-          mkdir -p src/com/personal/health classes dex assets out
+          mkdir -p src/com/personal/health classes dex assets out res/drawable
           cat > AndroidManifest.xml <<'EOF'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.personal.health" android:versionCode="1" android:versionName="1.0">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.personal.health" android:versionCode="2" android:versionName="2.0">
           <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34"/>
-          <application android:label="Health" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false">
+          <application android:label="Health" android:icon="@drawable/ic_health" android:roundIcon="@drawable/ic_health" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false">
           <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
           <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
           </activity></application></manifest>
@@ -100,10 +100,17 @@ jobs:
           }
           EOF
           echo '<html><body>Offline shell</body></html>' > assets/index.html
+          cat > res/drawable/ic_health.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#102B30" android:pathData="M0,0 L108,0 L108,108 L0,108 Z"/>
+            <path android:fillColor="#73E0C0" android:pathData="M54,82 C46,75 22,60 22,42 C22,24 43,20 54,35 C65,20 86,24 86,42 C86,60 62,75 54,82 Z"/>
+            <path android:fillColor="#00000000" android:strokeColor="#102B30" android:strokeWidth="4.5" android:strokeLineJoin="round" android:strokeLineCap="round" android:pathData="M29,52 L42,52 L48,40 L57,65 L64,52 L79,52"/>
+          </vector>
+          EOF
           javac -source 8 -target 8 -cp "$PLATFORM" -d classes src/com/personal/health/MainActivity.java
           jar cf classes.jar -C classes .
           "$BT/d8" --min-api 23 --lib "$PLATFORM" --output dex classes.jar
-          "$BT/aapt" package -f -M AndroidManifest.xml -I "$PLATFORM" -A assets -F out/shell.apk
+          "$BT/aapt" package -f -M AndroidManifest.xml -I "$PLATFORM" -S res -A assets -F out/shell.apk
           (cd dex && zip ../out/shell.apk classes.dex)
           cp "$BT/lib/apksigner.jar" out/
       - uses: actions/upload-artifact@v4
