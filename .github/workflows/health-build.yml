@@ -1,0 +1,112 @@
+name: Build Health Android shell
+on:
+  push:
+    branches: [health-apk-build]
+    paths: ['.github/workflows/health-build.yml']
+  pull_request:
+    paths: ['.github/workflows/health-build.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile Android shell
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDK="$ANDROID_HOME"
+          BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          PLATFORM="$(find "$SDK/platforms" -name android.jar | sort -V | tail -1)"
+          mkdir -p src/com/personal/health classes dex assets out
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.personal.health" android:versionCode="1" android:versionName="1.0">
+          <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34"/>
+          <application android:label="Health" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false">
+          <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
+          <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+          </activity></application></manifest>
+          EOF
+          cat > src/com/personal/health/MainActivity.java <<'EOF'
+          package com.personal.health;
+          import android.app.*;
+          import android.content.*;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.*;
+          import android.widget.Toast;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
+          public class MainActivity extends Activity {
+            private WebView web;
+            private ValueCallback<Uri[]> fileCallback;
+            private String pendingExport;
+            private static final int PICK_FILE=501,SAVE_FILE=502;
+            private static final String HOME="file:///android_asset/index.html";
+            @Override public void onCreate(Bundle state) {
+              super.onCreate(state);
+              int c=Color.rgb(16,23,27);
+              getWindow().setStatusBarColor(c);getWindow().setNavigationBarColor(c);
+              web=new WebView(this);web.setBackgroundColor(c);setContentView(web);
+              WebSettings s=web.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);
+              s.setAllowFileAccess(false);s.setAllowContentAccess(true);s.setAllowFileAccessFromFileURLs(false);
+              s.setAllowUniversalAccessFromFileURLs(false);s.setBlockNetworkLoads(true);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);s.setTextZoom(100);
+              web.addJavascriptInterface(new FileBridge(),"AndroidFiles");
+              web.setWebViewClient(new WebViewClient(){
+                @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest req){
+                  Uri uri=req.getUrl();if(HOME.equals(uri.toString()))return false;
+                  if("https".equals(uri.getScheme())&&req.isForMainFrame()){
+                    new AlertDialog.Builder(MainActivity.this).setTitle("Open reference?").setMessage("Open in your external browser?").setNegativeButton("Cancel",null).setPositiveButton("Open",(d,w)->{
+                      try{startActivity(new Intent(Intent.ACTION_VIEW,uri));}catch(Exception e){Toast.makeText(MainActivity.this,"No browser available",0).show();}
+                    }).show();
+                  }return true;
+                }
+              });
+              web.setWebChromeClient(new WebChromeClient(){
+                @Override public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> cb,FileChooserParams p){
+                  if(fileCallback!=null)fileCallback.onReceiveValue(null);fileCallback=cb;
+                  try{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");startActivityForResult(i,PICK_FILE);}
+                  catch(Exception e){fileCallback.onReceiveValue(null);fileCallback=null;}return true;
+                }
+              });
+              web.loadUrl(HOME);
+            }
+            public class FileBridge {
+              @JavascriptInterface public void save(String name,String data,String mime){
+                runOnUiThread(()->{
+                  if(pendingExport!=null)return;pendingExport=data;
+                  Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("text/csv".equals(mime)?"text/csv":"application/json");i.putExtra(Intent.EXTRA_TITLE,name.replaceAll("[^a-zA-Z0-9._-]","_"));
+                  try{startActivityForResult(i,SAVE_FILE);}catch(Exception e){pendingExport=null;Toast.makeText(MainActivity.this,"Could not open file picker",1).show();}
+                });
+              }
+            }
+            @Override protected void onActivityResult(int req,int res,Intent data){
+              super.onActivityResult(req,res,data);
+              if(req==PICK_FILE&&fileCallback!=null){fileCallback.onReceiveValue(res==RESULT_OK&&data!=null&&data.getData()!=null?new Uri[]{data.getData()}:null);fileCallback=null;}
+              else if(req==SAVE_FILE){if(res==RESULT_OK&&data!=null&&data.getData()!=null&&pendingExport!=null){
+                try(OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){if(out==null)throw new IllegalStateException();out.write(pendingExport.getBytes(StandardCharsets.UTF_8));Toast.makeText(this,"Backup saved",0).show();}
+                catch(Exception e){Toast.makeText(this,"Export failed",1).show();}}
+                pendingExport=null;
+              }
+            }
+            @Override public void onBackPressed(){web.evaluateJavascript("window.healthBack ? window.healthBack() : false",v->{if(!"true".equals(v))new AlertDialog.Builder(this).setTitle("Close Health?").setMessage("Saved records remain on your device.").setNegativeButton("Stay",null).setPositiveButton("Close",(d,w)->finish()).show();});}
+            @Override protected void onDestroy(){if(fileCallback!=null){fileCallback.onReceiveValue(null);fileCallback=null;}if(web!=null){web.removeJavascriptInterface("AndroidFiles");web.destroy();}super.onDestroy();}
+          }
+          EOF
+          echo '<html><body>Offline shell</body></html>' > assets/index.html
+          javac -source 8 -target 8 -cp "$PLATFORM" -d classes src/com/personal/health/MainActivity.java
+          jar cf classes.jar -C classes .
+          "$BT/d8" --min-api 23 --lib "$PLATFORM" --output dex classes.jar
+          "$BT/aapt" package -f -M AndroidManifest.xml -I "$PLATFORM" -A assets -F out/shell.apk
+          (cd dex && zip ../out/shell.apk classes.dex)
+          cp "$BT/lib/apksigner.jar" out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Health-Android-shell
+          path: out/
