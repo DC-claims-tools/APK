@@ -181,7 +181,7 @@ jobs:
                 v.setTextViewText(R.id.widgetPlan,day==null?"Open Health":day.optString("plan","Workout"));
                 v.setTextViewText(R.id.widgetStatus,day==null?"Refresh your daily overview":day.optString("status","Not logged"));
                 int total=day==null?0:Math.max(0,day.optInt("total")),done=day==null?0:Math.max(0,day.optInt("done"));
-                v.setTextViewText(R.id.widgetProgressText,total>0?done+" / "+total+" sets logged":day==null?"":day.optString("extra",""));
+                v.setTextViewText(R.id.widgetProgressText,total>0?done+" / "+total+" sets logged"+(day.optString("extra","").isEmpty()?"":" · "+day.optString("extra")):day==null?"":day.optString("extra",""));
                 v.setProgressBar(R.id.widgetProgress,Math.max(1,total),Math.min(done,total),false);
                 v.setViewVisibility(R.id.widgetProgress,total>0?View.VISIBLE:View.GONE);
                 v.setViewVisibility(R.id.widgetCyclePanel,cycle&&day!=null?View.VISIBLE:View.GONE);
@@ -191,8 +191,10 @@ jobs:
                 android.os.Bundle opt=m.getAppWidgetOptions(id);
                 int height=opt.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,145);
                 int width=opt.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,250);
-                v.setViewVisibility(R.id.widgetDetails,height>=118?View.VISIBLE:View.GONE);
-                v.setViewVisibility(R.id.widgetActions,height>=100&&width>=180?View.VISIBLE:View.GONE);
+                v.setViewVisibility(R.id.widgetCycleNext,height>=145?View.VISIBLE:View.GONE);
+                v.setViewVisibility(R.id.widgetCyclePhase,height>=105?View.VISIBLE:View.GONE);
+                v.setViewVisibility(R.id.widgetDetails,height>=165?View.VISIBLE:View.GONE);
+                v.setViewVisibility(R.id.widgetActions,height>=130&&width>=180?View.VISIBLE:View.GONE);
                 v.setOnClickPendingIntent(R.id.widgetRoot,launch(c,"home",70));
                 v.setOnClickPendingIntent(R.id.widgetTrain,launch(c,"workout",71));
                 v.setOnClickPendingIntent(R.id.widgetJournal,launch(c,"log",72));
@@ -216,7 +218,7 @@ jobs:
           </shape>
           EOF
           cat > res/layout/health_widget.xml <<'EOF'
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widgetRoot" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:background="@drawable/widget_surface" android:padding="14dp" android:gravity="center_vertical">
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widgetRoot" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:background="@drawable/widget_surface" android:padding="10dp" android:gravity="center_vertical">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
               <TextView android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="HEALTH" android:textColor="#9AD9F9" android:textSize="12sp" android:textStyle="bold" android:letterSpacing="0.12"/>
               <TextView android:id="@+id/widgetDate" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#C0D2DE" android:textSize="11sp" android:maxLines="1"/>
@@ -236,10 +238,10 @@ jobs:
               <TextView android:id="@+id/widgetProgressText" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#C8DCE8" android:textSize="12sp" android:maxLines="1"/>
               <ProgressBar android:id="@+id/widgetProgress" style="@android:style/Widget.ProgressBar.Horizontal" android:layout_width="match_parent" android:layout_height="7dp" android:layout_marginTop="4dp" android:progressTint="#8DDBCA" android:progressBackgroundTint="#324B59" android:max="100" android:progress="0" android:visibility="gone"/>
             </LinearLayout>
-            <LinearLayout android:id="@+id/widgetActions" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="12dp">
-              <TextView android:id="@+id/widgetTrain" android:layout_width="0dp" android:layout_weight="1" android:layout_height="36dp" android:background="@drawable/widget_action" android:gravity="center" android:text="Train" android:textColor="#D9F0FF" android:textStyle="bold" android:textSize="12sp"/>
-              <TextView android:id="@+id/widgetJournal" android:layout_width="0dp" android:layout_weight="1" android:layout_height="36dp" android:layout_marginLeft="6dp" android:background="@drawable/widget_action" android:gravity="center" android:text="Journal" android:textColor="#D9F0FF" android:textStyle="bold" android:textSize="12sp"/>
-              <TextView android:id="@+id/widgetCycle" android:layout_width="0dp" android:layout_weight="1" android:layout_height="36dp" android:layout_marginLeft="6dp" android:background="@drawable/widget_action" android:gravity="center" android:text="Cycle" android:textColor="#D9F0FF" android:textStyle="bold" android:textSize="12sp"/>
+            <LinearLayout android:id="@+id/widgetActions" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="8dp">
+              <TextView android:id="@+id/widgetTrain" android:layout_width="0dp" android:layout_weight="1" android:layout_height="32dp" android:background="@drawable/widget_action" android:gravity="center" android:text="Train" android:textColor="#D9F0FF" android:textStyle="bold" android:textSize="12sp"/>
+              <TextView android:id="@+id/widgetJournal" android:layout_width="0dp" android:layout_weight="1" android:layout_height="32dp" android:layout_marginLeft="6dp" android:background="@drawable/widget_action" android:gravity="center" android:text="Journal" android:textColor="#D9F0FF" android:textStyle="bold" android:textSize="12sp"/>
+              <TextView android:id="@+id/widgetCycle" android:layout_width="0dp" android:layout_weight="1" android:layout_height="32dp" android:layout_marginLeft="6dp" android:background="@drawable/widget_action" android:gravity="center" android:text="Cycle" android:textColor="#D9F0FF" android:textStyle="bold" android:textSize="12sp"/>
             </LinearLayout>
           </LinearLayout>
           EOF
