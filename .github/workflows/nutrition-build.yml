@@ -1,0 +1,261 @@
+name: Build Nutrition Android shell
+on:
+  push:
+    branches: [health-apk-build]
+    paths: ['.github/workflows/nutrition-build.yml']
+  pull_request:
+    paths: ['.github/workflows/nutrition-build.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile Android shell
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDK="$ANDROID_HOME"
+          BT="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          PLATFORM="$(find "$SDK/platforms" -name android.jar | sort -V | tail -1)"
+          mkdir -p src/com/personal/nutrition classes dex assets out res/drawable res/xml res/layout
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.personal.nutrition" android:versionCode="1" android:versionName="1.0">
+          <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34"/>
+          <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/><uses-permission android:name="android.permission.VIBRATE"/><uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+          <application android:label="Nutrition" android:icon="@drawable/ic_health" android:roundIcon="@drawable/ic_health" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false">
+          <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">
+          <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+          </activity><receiver android:name=".RestReceiver" android:exported="false"/></application></manifest>
+          EOF
+          cat > src/com/personal/nutrition/MainActivity.java <<'EOF'
+          package com.personal.nutrition;
+          import android.app.*;
+          import android.content.*;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Build;
+          import android.database.sqlite.SQLiteDatabase;
+          import android.database.Cursor;
+          import android.appwidget.AppWidgetManager;
+          import android.webkit.*;
+          import android.widget.Toast;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
+          public class MainActivity extends Activity {
+            private WebView web;
+            private SQLiteDatabase db;
+            private boolean unlocked=false;
+            private static final int UNLOCK=503;
+            private ValueCallback<Uri[]> fileCallback;
+            private String pendingExport;
+            private static final int PICK_FILE=501,SAVE_FILE=502;
+            private static final String HOME="file:///android_asset/index.html";
+            @Override public void onCreate(Bundle state) {
+              super.onCreate(state);
+              int c=Color.rgb(16,23,27);
+              getWindow().setStatusBarColor(c);getWindow().setNavigationBarColor(c);
+              web=new WebView(this);web.setBackgroundColor(c);setContentView(web);
+              WebSettings s=web.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);
+              s.setAllowFileAccess(false);s.setAllowContentAccess(true);s.setAllowFileAccessFromFileURLs(false);
+              s.setAllowUniversalAccessFromFileURLs(false);s.setBlockNetworkLoads(true);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);s.setTextZoom(100);
+              db=openOrCreateDatabase("health.db",MODE_PRIVATE,null);db.execSQL("CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY, data TEXT NOT NULL)");
+              web.addJavascriptInterface(new FileBridge(),"AndroidFiles");
+              web.addJavascriptInterface(new NativeHealth(),"NativeHealth");
+              if(getPreferences(MODE_PRIVATE).getBoolean("locked",false)){web.setVisibility(android.view.View.INVISIBLE);authenticate();}else unlocked=true;
+              web.setWebViewClient(new WebViewClient(){
+                @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest req){
+                  Uri uri=req.getUrl();if(HOME.equals(uri.toString()))return false;
+                  if("https".equals(uri.getScheme())&&req.isForMainFrame()){
+                    new AlertDialog.Builder(MainActivity.this).setTitle("Open reference?").setMessage("Open in your external browser?").setNegativeButton("Cancel",null).setPositiveButton("Open",(d,w)->{
+                      try{startActivity(new Intent(Intent.ACTION_VIEW,uri));}catch(Exception e){Toast.makeText(MainActivity.this,"No browser available",0).show();}
+                    }).show();
+                  }return true;
+                }
+              });
+              web.setWebChromeClient(new WebChromeClient(){
+                @Override public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> cb,FileChooserParams p){
+                  if(fileCallback!=null)fileCallback.onReceiveValue(null);fileCallback=cb;
+                  try{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("*/*");startActivityForResult(i,PICK_FILE);}
+                  catch(Exception e){fileCallback.onReceiveValue(null);fileCallback=null;}return true;
+                }
+              });
+              web.loadUrl(HOME);
+            }
+            private void authenticate(){
+              android.app.KeyguardManager k=(android.app.KeyguardManager)getSystemService(KEYGUARD_SERVICE);
+              if(!k.isDeviceSecure()){getPreferences(MODE_PRIVATE).edit().putBoolean("locked",false).apply();unlocked=true;web.setVisibility(android.view.View.VISIBLE);return;}
+              if(Build.VERSION.SDK_INT>=29){new android.hardware.biometrics.BiometricPrompt.Builder(this).setTitle("Unlock Health").setDeviceCredentialAllowed(true).build().authenticate(new android.os.CancellationSignal(),getMainExecutor(),new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback(){public void onAuthenticationSucceeded(android.hardware.biometrics.BiometricPrompt.AuthenticationResult r){unlocked=true;web.setVisibility(android.view.View.VISIBLE);}public void onAuthenticationError(int code,CharSequence err){if(!unlocked)finish();}});}
+              else {Intent i=k.createConfirmDeviceCredentialIntent("Unlock Health","Verify your device credentials");if(i!=null)startActivityForResult(i,UNLOCK);else finish();}
+            }
+            public class NativeHealth {
+              @JavascriptInterface public synchronized void persist(String data){if(data.length()>18000000)return;db.execSQL("INSERT OR REPLACE INTO snapshot (id,data) VALUES (1,?)",new Object[]{data});}
+              @JavascriptInterface public synchronized String recover(){try(Cursor c=db.rawQuery("SELECT data FROM snapshot WHERE id=1",null)){return c.moveToFirst()?c.getString(0):"";}catch(Exception e){return "";}}
+              @JavascriptInterface public void clear(){db.execSQL("DELETE FROM snapshot");}
+              @JavascriptInterface public boolean isLocked(){return getPreferences(MODE_PRIVATE).getBoolean("locked",false);}
+              @JavascriptInterface public void setLock(boolean enabled){runOnUiThread(()->{android.app.KeyguardManager k=(android.app.KeyguardManager)getSystemService(KEYGUARD_SERVICE);if(enabled&&!k.isDeviceSecure()){Toast.makeText(MainActivity.this,"Set a device screen lock first",1).show();return;}getPreferences(MODE_PRIVATE).edit().putBoolean("locked",enabled).apply();Toast.makeText(MainActivity.this,enabled?"Lock enabled on next launch":"Lock disabled",0).show();});}
+              @JavascriptInterface public void allowNotifications(){runOnUiThread(()->{if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},504);});}
+              @JavascriptInterface public void rest(int seconds){AlarmManager a=(AlarmManager)getSystemService(ALARM_SERVICE);PendingIntent p=PendingIntent.getBroadcast(MainActivity.this,20,new Intent(MainActivity.this,RestReceiver.class),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);a.cancel(p);if(seconds>0)a.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP,android.os.SystemClock.elapsedRealtime()+1000L*seconds,p);}
+              @JavascriptInterface public String widgetRoute(){String route=getIntent().getStringExtra("health_route");getIntent().removeExtra("health_route");return route==null?"":route;}
+              @JavascriptInterface public void widget(String summary){getSharedPreferences("widget",MODE_PRIVATE).edit().putString("summary",summary.substring(0,Math.min(summary.length(),40000))).apply();HealthWidget.refresh(MainActivity.this);}
+            }
+            public class FileBridge {
+              @JavascriptInterface public void save(String name,String data,String mime){
+                runOnUiThread(()->{
+                  if(pendingExport!=null)return;pendingExport=data;
+                  Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("text/csv".equals(mime)?"text/csv":"application/json");i.putExtra(Intent.EXTRA_TITLE,name.replaceAll("[^a-zA-Z0-9._-]","_"));
+                  try{startActivityForResult(i,SAVE_FILE);}catch(Exception e){pendingExport=null;Toast.makeText(MainActivity.this,"Could not open file picker",1).show();}
+                });
+              }
+            }
+            @Override protected void onActivityResult(int req,int res,Intent data){
+              super.onActivityResult(req,res,data);
+              if(req==UNLOCK){if(res==RESULT_OK){unlocked=true;web.setVisibility(android.view.View.VISIBLE);}else finish();}
+              else if(req==PICK_FILE&&fileCallback!=null){fileCallback.onReceiveValue(res==RESULT_OK&&data!=null&&data.getData()!=null?new Uri[]{data.getData()}:null);fileCallback=null;}
+              else if(req==SAVE_FILE){if(res==RESULT_OK&&data!=null&&data.getData()!=null&&pendingExport!=null){
+                try(OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){if(out==null)throw new IllegalStateException();out.write(pendingExport.getBytes(StandardCharsets.UTF_8));Toast.makeText(this,"Backup saved",0).show();}
+                catch(Exception e){Toast.makeText(this,"Export failed",1).show();}}
+                pendingExport=null;
+              }
+            }
+            @Override public void onBackPressed(){web.evaluateJavascript("window.healthBack ? window.healthBack() : false",v->{if(!"true".equals(v))new AlertDialog.Builder(this).setTitle("Close Health?").setMessage("Saved records remain on your device.").setNegativeButton("Stay",null).setPositiveButton("Close",(d,w)->finish()).show();});}
+            @Override protected void onDestroy(){if(fileCallback!=null){fileCallback.onReceiveValue(null);fileCallback=null;}if(web!=null){web.removeJavascriptInterface("NativeHealth");web.removeJavascriptInterface("AndroidFiles");web.destroy();}if(db!=null)db.close();super.onDestroy();}
+          }
+          EOF
+          echo '<html><body>Offline shell</body></html>' > assets/index.html
+          cat > res/drawable/ic_health.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#102B30" android:pathData="M0,0 L108,0 L108,108 L0,108 Z"/>
+            <path android:fillColor="#A5E5B3" android:pathData="M25,75 C19,40 41,23 83,22 C84,60 65,85 34,82 L24,94 L18,88 L53,48 L49,44 Z"/>
+            
+          </vector>
+          EOF
+          cat > src/com/personal/nutrition/RestReceiver.java <<'EOF'
+          package com.personal.nutrition;
+          import android.app.*;
+          import android.content.*;
+          import android.os.Build;
+          public class RestReceiver extends BroadcastReceiver {
+            public void onReceive(Context c,Intent i){
+              NotificationManager m=(NotificationManager)c.getSystemService(Context.NOTIFICATION_SERVICE);
+              if(Build.VERSION.SDK_INT>=26){NotificationChannel ch=new NotificationChannel("rest","Workout rest",NotificationManager.IMPORTANCE_HIGH);ch.enableVibration(true);m.createNotificationChannel(ch);}
+              Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(c,"rest"):new Notification.Builder(c);
+              b.setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("Health").setContentText("Rest timer finished").setAutoCancel(true).setContentIntent(PendingIntent.getActivity(c,0,new Intent(c,MainActivity.class),PendingIntent.FLAG_IMMUTABLE));
+              try{m.notify(20,b.build());}catch(SecurityException e){}
+            }
+          }
+          EOF
+          cat > src/com/personal/nutrition/HealthWidget.java <<'EOF'
+          package com.personal.nutrition;
+          import android.app.*;
+          import android.appwidget.*;
+          import android.content.*;
+          import android.widget.RemoteViews;
+          import android.view.View;
+          import org.json.*;
+          import java.text.SimpleDateFormat;
+          import java.util.*;
+          public class HealthWidget extends AppWidgetProvider {
+            static PendingIntent launch(Context c,String route,int code){
+              Intent i=new Intent(c,MainActivity.class);
+              i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+              i.putExtra("health_route",route);
+              return PendingIntent.getActivity(c,code,i,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+            }
+            public static void refresh(Context c){
+              AppWidgetManager m=AppWidgetManager.getInstance(c);
+              String date=new SimpleDateFormat("yyyy-MM-dd",Locale.US).format(new Date());
+              String shortDate=new SimpleDateFormat("EEE, MMM d",Locale.getDefault()).format(new Date());
+              String raw=c.getSharedPreferences("widget",0).getString("summary","");
+              JSONObject day=null;boolean cycle=false;
+              try{JSONObject data=new JSONObject(raw);cycle=data.optBoolean("cycle");day=data.optJSONObject("days").optJSONObject(date);}catch(Exception ignored){}
+              for(int id:m.getAppWidgetIds(new ComponentName(c,HealthWidget.class))){
+                RemoteViews v=new RemoteViews(c.getPackageName(),R.layout.health_widget);
+                v.setTextViewText(R.id.widgetDate,shortDate);
+                v.setTextViewText(R.id.widgetPlan,day==null?"Open Health":day.optString("plan","Workout"));
+                v.setTextViewText(R.id.widgetStatus,day==null?"Refresh your daily overview":day.optString("status","Not logged"));
+                int total=day==null?0:Math.max(0,day.optInt("total")),done=day==null?0:Math.max(0,day.optInt("done"));
+                v.setTextViewText(R.id.widgetProgressText,total>0?done+" / "+total+" sets logged"+(day.optString("extra","").isEmpty()?"":" · "+day.optString("extra")):day==null?"":day.optString("extra",""));
+                v.setProgressBar(R.id.widgetProgress,Math.max(1,total),Math.min(done,total),false);
+                v.setViewVisibility(R.id.widgetProgress,total>0?View.VISIBLE:View.GONE);
+                v.setViewVisibility(R.id.widgetCyclePanel,cycle&&day!=null?View.VISIBLE:View.GONE);
+                v.setTextViewText(R.id.widgetCycleDay,day==null?"":day.optString("cycleDay","Cycle"));
+                v.setTextViewText(R.id.widgetCyclePhase,day==null?"":day.optString("phase",""));
+                v.setTextViewText(R.id.widgetCycleNext,day==null?"":day.optString("next",""));
+                android.os.Bundle opt=m.getAppWidgetOptions(id);
+                int height=opt.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,145);
+                int width=opt.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,250);
+                v.setViewVisibility(R.id.widgetCycleNext,height>=145?View.VISIBLE:View.GONE);
+                v.setViewVisibility(R.id.widgetCyclePhase,height>=105?View.VISIBLE:View.GONE);
+                v.setViewVisibility(R.id.widgetDetails,height>=165?View.VISIBLE:View.GONE);
+                v.setViewVisibility(R.id.widgetActions,height>=130&&width>=180?View.VISIBLE:View.GONE);
+                v.setOnClickPendingIntent(R.id.widgetRoot,launch(c,"home",70));
+                v.setOnClickPendingIntent(R.id.widgetTrain,launch(c,"workout",71));
+                v.setOnClickPendingIntent(R.id.widgetJournal,launch(c,"log",72));
+                v.setOnClickPendingIntent(R.id.widgetCycle,launch(c,"calendar",73));
+                m.updateAppWidget(id,v);
+              }
+            }
+            @Override public void onUpdate(Context c,AppWidgetManager m,int[] ids){refresh(c);}
+            @Override public void onAppWidgetOptionsChanged(Context c,AppWidgetManager m,int id,android.os.Bundle options){refresh(c);}
+          }
+          EOF
+          cat > res/drawable/widget_surface.xml <<'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+            <solid android:color="#14232F"/><corners android:radius="22dp"/>
+            <stroke android:width="1dp" android:color="#304455"/>
+          </shape>
+          EOF
+          cat > res/drawable/widget_action.xml <<'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+            <solid android:color="#233B4B"/><corners android:radius="12dp"/>
+          </shape>
+          EOF
+          cat > res/layout/health_widget.xml <<'EOF'
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widgetRoot" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:background="@drawable/widget_surface" android:padding="10dp" android:gravity="center_vertical">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
+              <TextView android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="HEALTH" android:textColor="#9AD9F9" android:textSize="12sp" android:textStyle="bold" android:letterSpacing="0.12"/>
+              <TextView android:id="@+id/widgetDate" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#C0D2DE" android:textSize="11sp" android:maxLines="1"/>
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="7dp" android:baselineAligned="false">
+              <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
+                <TextView android:id="@+id/widgetPlan" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Open Health" android:textColor="#FFFFFF" android:textSize="23sp" android:textStyle="bold" android:maxLines="1" android:ellipsize="end"/>
+                <TextView android:id="@+id/widgetStatus" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#B5C9D7" android:textSize="12sp" android:maxLines="2" android:ellipsize="end"/>
+              </LinearLayout>
+              <LinearLayout android:id="@+id/widgetCyclePanel" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical" android:paddingLeft="12dp" android:visibility="gone">
+                <TextView android:id="@+id/widgetCycleDay" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#A4E4CD" android:textSize="19sp" android:textStyle="bold" android:maxLines="1"/>
+                <TextView android:id="@+id/widgetCyclePhase" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#D8E9E2" android:textSize="12sp" android:maxLines="2"/>
+                <TextView android:id="@+id/widgetCycleNext" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#B5C9D7" android:textSize="11sp" android:maxLines="2"/>
+              </LinearLayout>
+            </LinearLayout>
+            <LinearLayout android:id="@+id/widgetDetails" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:layout_marginTop="9dp">
+              <TextView android:id="@+id/widgetProgressText" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#C8DCE8" android:textSize="12sp" android:maxLines="1"/>
+              <ProgressBar android:id="@+id/widgetProgress" style="@android:style/Widget.ProgressBar.Horizontal" android:layout_width="match_parent" android:layout_height="7dp" android:layout_marginTop="4dp" android:progressTint="#8DDBCA" android:progressBackgroundTint="#324B59" android:max="100" android:progress="0" android:visibility="gone"/>
+            </LinearLayout>
+            <LinearLayout android:id="@+id/widgetActions" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="8dp">
+              <TextView android:id="@+id/widgetTrain" android:layout_width="0dp" android:layout_weight="1" android:layout_height="32dp" android:background="@drawable/widget_action" android:gravity="center" android:text="Train" android:textColor="#D9F0FF" android:textStyle="bold" android:textSize="12sp"/>
+              <TextView android:id="@+id/widgetJournal" android:layout_width="0dp" android:layout_weight="1" android:layout_height="32dp" android:layout_marginLeft="6dp" android:background="@drawable/widget_action" android:gravity="center" android:text="Journal" android:textColor="#D9F0FF" android:textStyle="bold" android:textSize="12sp"/>
+              <TextView android:id="@+id/widgetCycle" android:layout_width="0dp" android:layout_weight="1" android:layout_height="32dp" android:layout_marginLeft="6dp" android:background="@drawable/widget_action" android:gravity="center" android:text="Cycle" android:textColor="#D9F0FF" android:textStyle="bold" android:textSize="12sp"/>
+            </LinearLayout>
+          </LinearLayout>
+          EOF
+          cat > res/xml/health_widget.xml <<'EOF'
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android" android:minWidth="180dp" android:minHeight="148dp" android:minResizeWidth="160dp" android:minResizeHeight="75dp" android:targetCellWidth="4" android:targetCellHeight="2" android:updatePeriodMillis="1800000" android:initialLayout="@layout/health_widget" android:resizeMode="horizontal|vertical" android:widgetCategory="home_screen"/>
+          EOF
+          "$BT/aapt" package -f -m -J src -M AndroidManifest.xml -I "$PLATFORM" -S res -A assets
+          javac -source 8 -target 8 -cp "$PLATFORM" -d classes $(find src -name "*.java")
+          jar cf classes.jar -C classes .
+          "$BT/d8" --min-api 23 --lib "$PLATFORM" --output dex classes.jar
+          "$BT/aapt" package -f -M AndroidManifest.xml -I "$PLATFORM" -S res -A assets -F out/shell.apk
+          (cd dex && zip ../out/shell.apk classes.dex)
+          cp "$BT/lib/apksigner.jar" out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nutrition-Android-shell
+          path: out/
