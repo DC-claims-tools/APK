@@ -255,6 +255,39 @@ jobs:
           "$BT/aapt" package -f -M AndroidManifest.xml -I "$PLATFORM" -S res -A assets -F out/shell.apk
           (cd dex && zip ../out/shell.apk classes.dex)
           cp "$BT/lib/apksigner.jar" out/
+      - name: Package public domain USDA food database
+        continue-on-error: true
+        shell: bash
+        run: |
+          curl --fail --location --retry 1 --connect-timeout 15 --max-time 100 'https://fdc.nal.usda.gov/fdc-datasets/FoodData_Central_sr_legacy_food_json_2018-04.zip' -o usda.zip
+          python3 - <<'PY'
+          import zipfile,json,math
+          z=zipfile.ZipFile('usda.zip')
+          path=next(n for n in z.namelist() if n.lower().endswith('.json'))
+          data=json.load(z.open(path))
+          foods=data.get('SRLegacyFoods',[])
+          if not foods: raise ValueError(list(data))
+          rows=[]; nutrients={}
+          for f in foods:
+              ns={}
+              for item in f.get('foodNutrients',[]):
+                  n=item.get('nutrient',{})
+                  k=str(n.get('id',''))
+                  amount=item.get('amount')
+                  if not k or not isinstance(amount,(float,int)) or not math.isfinite(amount): continue
+                  nutrients[k]=[n.get('name',''),n.get('unitName','')]
+                  ns[k]=amount
+              if not ns: continue
+              portions=[]
+              for p in f.get('foodPortions',[]):
+                  g=p.get('gramWeight',0)
+                  if isinstance(g,(int,float)) and g>0:
+                      label=p.get('modifier') or p.get('portionDescription') or p.get('measureUnit',{}).get('name','portion')
+                      portions.append([str(p.get('amount',1))+' '+label,g])
+              rows.append([str(f['fdcId']),f['description'],ns,portions[:8]])
+          with open('out/foods.json','w') as f:json.dump({'source':'USDA FoodData Central SR Legacy April 2018','nutrients':nutrients,'foods':rows},f,separators=(',',':'))
+          print('Food records:',len(rows),'nutrients:',len(nutrients))
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: Nutrition-Android-shell
